@@ -1,64 +1,187 @@
-# java使用netty代理网络请求(源码)
+# Java + Netty 代理网络请求（源码）
 
-## 描述
+基于 **Java 22 + Netty 4 + Spring Boot 3** 实现的网络代理，支持 **HTTPS 远程代理、HTTPS 代理链、WebSocket 代理链（CDN 加速）** 三种模式，并提供 Console、JavaFX GUI、Android 三种客户端。
 
-#### 一个代理最重要的是稳定性、其次是快速度，但我想要说，请嚣张一点，稳和快我都要!
+> 一个代理最重要的是稳定，其次是速度。但我想说：请嚣张一点，稳和快我都要。
 
-### 在部署该代理架构需要准备一些东西：
+## 功能特性
 
-#### 1. 域名(无论是cdn还是https都需要域名)
+- **三种代理模式**：HTTPS 远程代理（无需客户端）、HTTPS 代理链、WebSocket 代理链（可接任意厂商 CDN）
+- **SNI 多证书**：服务端可同时加载多个 JKS 证书并按访问域名自动匹配，方便在使用多个 CDN 加速域名时切换；域名未匹配时回落到默认证书
+- **静态伪装网站**：服务端可同时部署一个静态网站，用于应对流量嗅探、提高隐蔽性
+- **Windows 代理自动配置**：客户端启动时可自动修改系统代理（效果等同于手动设置 WiFi 代理）
+- **白名单直连**：GUI 客户端支持配置白名单，命中白名单的域名不经过代理、直接连接
+- **多端客户端**：控制台、JavaFX 桌面端、Android 端（基于 VpnService 生效，暂不支持 iOS）
 
-#### 2. CDN解析加速(不想加速可以忽略，如果想要获得CDN线路加速的效果需要从CDN厂商配置证书、回源域名等一些配置，但目前只支持websocket方式代理)
+## 技术栈
 
-#### 3. SSL证书(HTTPS必备)
+| 组件 | 说明 |
+| --- | --- |
+| JDK 22 / Spring Boot 3.3.0 | 基础运行环境 |
+| Netty 4.1.99 | 代理服务端与客户端的网络层 |
+| JavaFX 22 | 桌面 GUI 客户端 |
+| FastJSON 2 / BouncyCastle | WebSocket 帧内请求元数据序列化、证书相关处理 |
+| Maven / Gradle | Java 模块使用 Maven 构建，Android 客户端使用 Gradle |
 
-#### 4. 一台海外服务器
+## 项目结构
 
-## 一共有三种代理模式：
+| 模块 | 说明 |
+| --- | --- |
+| `common` | 公共实体、枚举与 WebSocket 工具类 |
+| `server` | 代理服务端，含静态伪装网站服务 |
+| `client_console` | 控制台代理客户端 |
+| `client_gui` | JavaFX 图形化代理客户端 |
+| `client_android` | Android 代理客户端（独立 Gradle 工程） |
+| `test` | 测试模块 |
 
-### 1. https远程代理
+## 部署前准备
 
-#### 代理架构示意：client(wifi/vpn) <--tcp/http--> proxyServer <--tcp--> targetServer 
+1. **域名**：无论是 CDN 还是 HTTPS 都需要域名
+2. **SSL 证书**：HTTPS / WSS 必备，目前服务端仅支持 **JKS** 格式证书
+3. **CDN**（可选）：想要 CDN 线路加速时，需要在 CDN 厂商处配置证书、回源域名等；目前只支持 WebSocket 方式走 CDN
+4. **一台海外服务器**：自动化脚本会自行安装 JDK 22
 
-##### 1.本质是建立SSL隧道进行数据流的交互，可以实现wifi代理到远程服务端代理的直连
+## 三种代理模式
 
-##### 2.优点是简单快捷，不需要额外的代理客户端软件
+### 模式一：HTTPS 远程代理（直连）
 
-##### 3.缺点是不支持部分设备，比如部分手机不支持https代理，它只能进行 ip/域名 + 端口 的代理设置，不支持设置 htts://域名 + 端口
+```text
+client(WiFi/VPN) <-- TCP/HTTP(S) --> proxyServer <-- TCP --> targetServer
+```
 
-##### 4.需要注意的是，如果服务器开放 http 的代理去支持兼容非 https 代理客户端的话，这样裸奔容易被封服务器，同时流量还容易被监控和拦截
+- **原理**：设备把代理直接指向服务端地址和端口，以 HTTPS 代理（CONNECT）方式建立隧道后透传数据流，服务端需开启 SSL 监听并配置证书
+- **优点**：简单快捷，不需要额外安装代理客户端软件
+- **缺点**：部分设备不支持 HTTPS 代理，只能设置 `IP/域名 + 端口`，无法填写 `https://域名 + 端口`
+- **注意**：不建议在服务器上额外开放明文 HTTP 代理来兼容老设备，裸奔容易被封服务器，流量也容易被监控和拦截
+- **限制**：该模式只对 CONNECT（HTTPS）隧道生效；直接访问代理端口、或非代理方式的普通 HTTP 请求，会被服务端当作访问伪装网站处理
 
-### 2. https代理链
+### 模式二：HTTPS 代理链
 
-#### 代理架构示意：client(wifi/vpn) <--tcp/http--> proxyClient <--tcp/http--> proxyServer <--tcp--> targetServer 
+```text
+client(WiFi/VPN) <-- TCP/HTTP --> proxyClient <-- HTTPS --> proxyServer <-- TCP --> targetServer
+```
 
-##### 1.这里需要一个代理客户端，多了一层代理，这样只需要启动客户端，本地设备就能进行代理
+- **原理**：本地启动代理客户端，设备把代理指向客户端，由客户端以 HTTPS 方式转发到服务端
+- **优点**：
+  - 解决设备不支持 HTTPS 代理的问题
+  - 客户端通过 SSL 证书校验连接服务端，安全性更高
+  - 控制台客户端监听所有网卡，同一局域网内的设备可以用 `IP + 端口` 方式指向它，实现局域网共享代理（GUI 客户端仅监听 `127.0.0.1`，只供本机使用）
+- **缺点**：不支持 CDN；如果服务器线路不友好，大数据量传输会比较慢
 
-##### 2.除本地设备以外，在同局域网内设备都可以 ip/域名 + 端口 方式 wifi代理 到代理客户端，对局域网下所有设备进行代理连接
+### 模式三：WebSocket 代理链（CDN 加速）
 
-##### 3.优点是可以解决设备不支持的问题，还能提高安全性，客户端代理以 https验证SSL证书 方式代理到服务端
+```text
+client(WiFi/VPN) <-- TCP/HTTP --> proxyClient <-- WSS --> CDN <-- WSS --> proxyServer <-- TCP --> targetServer
+```
 
-##### 4.缺点是不支持CDN，部分购买的线路不太友好的服务器传输数据会很慢
+- **原理**：客户端与服务端之间通过 WebSocket 建立帧传输通道，把 HTTPS 加密的 TCP 流封装进 WebSocket 帧中透传，支持任意厂商 CDN；通道带心跳保活（写空闲 30 秒发送 Ping，读空闲 60 秒断开）
+- **优点**：
+  - 借助 CDN 优质线路传输数据，选对 CDN 厂商后速度提升明显
+  - 内层 TLS 流封装在 WebSocket 帧里透传，避免传统 HTTPS 代理被 CDN 截断 SSL 握手、解密请求导致隧道中断的问题
+  - 同样支持局域网共享代理（控制台客户端）
+- **缺点**：
+  - 逻辑更复杂，可能存在未知 bug，需要重点关注并发性能
+  - 连接通道尚未池化复用，每个本地连接都要单独进行一次 WebSocket 握手和维护，握手开销仍然存在（协议升级与连接通道管理还未在代码层面优化）
 
-### 3. websocket代理链
+### 模式对比
 
-#### 代理架构示意：client(wifi/vpn) <--tcp/http--> proxyClient <--websocket--> cdn <--websocket--> proxyServer <--tcp--> targetServer 
+| 模式 | 需要客户端 | 支持 CDN | 局域网共享 | 适用场景 |
+| --- | :---: | :---: | :---: | --- |
+| HTTPS 远程代理 | 否 | 否 | 设备直连服务端 | 临时使用、设备支持 HTTPS 代理 |
+| HTTPS 代理链 | 是 | 否 | 控制台客户端支持 | 设备不支持 HTTPS 代理、服务器线路尚可 |
+| WebSocket 代理链 | 是 | 是 | 控制台客户端支持 | 需要 CDN 加速、对线路质量有要求 |
 
-##### 1.这也需要一个代理客户端，可以支持任意厂商的CDN，websocket建立帧传输通道，实现websocket帧与https加密的TCP流的互转
+## 快速开始
 
-##### 2.在同局域网内设备都可以http或 ip + 端口 方式 wifi代理到代理客户端，这样整个局域网的设备也可以进行代理连接
+### 1. 服务端一键部署
 
-##### 3.可以通过 CDN  线路传输数据，解决了传统https代理被cdn截断SSL握手并解密请求导致SSL隧道中断的问题，选择给力的CDN厂商，速度嘎嘎起飞
+服务器上执行在线安装脚本，脚本会自动下载部署脚本、服务端程序包和 JDK 22：
 
-##### 4.优点是线路加速会使访问速度加快，同时减少数据传输的速度损耗（可以建立动态维护的多组有效活跃的连接通道，在支持CDN的基础上还会透传SSL握手，以减少 CDN 解密请求 带来的额外的 HTTPS的握手次数及 证书卸装载 带来的速度损耗，当然，这是理论上的，实际上协议升级握手问题还没在代码层面实现优化,也就是连接通道管理还没优化）
+```bash
+curl -s https://raw.githubusercontent.com/wq0angle/proxy_netty/master/proxy-install.sh | bash
+```
 
-##### 5.缺点是逻辑复杂，可能存在意外的bug，并且还要考虑并发性能问题
+在线脚本执行完会提示：重新加载环境变量后，使用本地脚本继续安装：
 
+```bash
+source ~/.bashrc
+proxy install
+```
 
-## PS:
+`proxy install` 会交互式引导完成服务端配置（监听端口、伪装网站端口、是否启用 SSL、JKS 证书目录、证书文件名与密码、SNI 回落证书等）。
 
-#### · 通过CDN用websocket方式代理速度有比较明显的提升，因为CDN线路带来的请求的速度提升比较明显，当然可能直接使用https方式也比较快，但是不是一定的，websocket和https也可能都很慢，这取决于网络接入的运营商不同的线路，可以尝试更换CDN厂商，选择自己满意的CDN厂商，速度可能会嘎嘎快，有些不足的地方，但可以先这样用吧
+之后使用 `proxy` 命令维护服务：
 
-#### · 目前该项目还有些未完善的地方，比如：websocket握手(连接通道)没完全优化（还停留在一个请求一次握手阶段），客户端代理暂不支持ios系统
+| 命令 | 说明 |
+| --- | --- |
+| `proxy install` | 安装 / 重新配置服务端（交互式生成配置文件） |
+| `proxy update` | 从 GitHub 更新部署脚本 |
+| `proxy start` | 启动代理服务 |
+| `proxy stop` | 停止代理服务 |
+| `proxy status` | 查看服务运行日志 |
 
-#### . 现在已经更新自动化脚本，可以在服务器上在线一键快捷部署，具体安装信息参考在线脚本提示，自动化脚本执行命令: curl -s https://raw.githubusercontent.com/wq0angle/proxy_netty/master/proxy-install.sh | bash，执行完在线脚本会下载到本地，然后还需要执行本地脚本命令进行代理配置，执行命令： source ~/.bashrc 和 proxy install
+### 2. 客户端配置与启动
+
+- **控制台客户端**：把 `proxy-client.properties` 放在程序工作目录，运行 `client_console` 启动；监听所有网卡，可供局域网设备共享
+- **GUI 客户端**：运行 `client_gui`，在界面中填写配置并启动（配置保存在程序目录的 `proxy_windows_config.txt`）；仅监听 `127.0.0.1`，支持白名单直连
+- **Android 客户端**：使用 Gradle 构建 `client_android` 并安装，通过 VpnService 把系统代理指向本地客户端端口
+
+使用 CDN + WebSocket 模式时，客户端 `remote.host` 填 CDN 加速域名，`remote.port` 填 `443`，`ssl.request.enabled = true`，`proxy.type = websocket`。
+
+## 配置说明
+
+### 服务端 `proxy-server.properties`
+
+| 配置项 | 说明 |
+| --- | --- |
+| `server.port` | 代理服务监听端口（启用 SSL 时通常为 443） |
+| `ssl.listener.enabled` | 是否启用 SSL 监听 |
+| `website.directory` | 静态伪装网站资源目录 |
+| `website.port` | 静态伪装网站端口（默认仅监听 `127.0.0.1`） |
+| `ssl.jks.path` | JKS 证书所在目录 |
+| `ssl.jks.file.password` | 证书配置，格式 `证书文件名:密码`，多个证书用英文逗号分隔（SNI 多域名） |
+| `sin.default.file` | SNI 未匹配到域名时回落的默认证书文件名 |
+
+启动时通过 VM 参数 `-Dconfig.dir=<配置目录>` 指定 `proxy-server.properties` 所在目录。
+
+### 客户端 `proxy-client.properties`
+
+| 配置项 | 说明 |
+| --- | --- |
+| `remote.host` | 远程服务端域名或 IP（走 CDN 时填 CDN 加速域名） |
+| `remote.port` | 远程服务端端口（HTTPS / WSS 一般为 443） |
+| `local.port` | 本地代理监听端口，设备 / 局域网把代理指向该端口 |
+| `ssl.request.enabled` | 连接服务端是否启用 SSL；`true` 时为 HTTPS / WSS |
+| `proxy.type` | 代理类型：`http`（HTTPS 代理链）、`websocket`（WebSocket 代理链） |
+| `windows.proxy.enabled` | 启动时是否自动设置 Windows 系统代理（指向 `127.0.0.1:local.port`） |
+
+GUI 客户端额外支持白名单配置（`whiteAddress`），多个域名用英文分号分隔、支持 `*` 通配；命中白名单的域名会直连、不经过代理。
+
+## 本地构建
+
+```bash
+# 需要 JDK 22
+mvn clean package -DskipTests
+```
+
+服务端通过 `-Dconfig.dir` 指定配置目录启动；客户端在程序工作目录读取配置文件。
+
+## 关于速度
+
+通过 CDN + WebSocket 方式代理，速度提升通常比较明显，因为 CDN 线路对请求速度的提升很直观。但也不是绝对的：直连 HTTPS、WebSocket 都可能很快，也都可能很慢，取决于当地网络接入运营商的线路。可以多尝试几家 CDN 厂商，选择自己满意的那家，速度可能会嘎嘎快。
+
+## 已知限制 / TODO
+
+- WebSocket 连接通道未完全优化，仍处于每个连接一次握手的阶段，连接通道池化 / 复用尚未实现
+- 客户端暂不支持 iOS
+- 部分设备不支持 HTTPS 代理，只能使用客户端模式
+- WebSocket 模式逻辑复杂，可能存在未知 bug，并发性能仍需要持续验证
+
+## 安全说明
+
+- 服务端目前没有访问认证（无密码 / Token 校验），知道地址和端口的人都可以把它当作代理使用。建议通过防火墙 / 安全组限制来源 IP，不要公开传播服务端地址
+- `ssl.listener.enabled = false` 时服务端以明文对外提供代理，流量可被监控和拦截，只建议本地调试时使用
+
+## 免责声明
+
+本项目仅供学习与合法用途，请遵守当地法律法规与服务提供商条款。
