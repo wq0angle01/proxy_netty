@@ -27,23 +27,11 @@ public class MemClearEntry {
         long usedDirectMemory = getDirectMemoryUsage();
         long usedHeapMemory = getHeapMemoryUsage();
 
-        if (usedDirectMemory > THRESHOLD) {
-            log.info("堆外内存过高，开始清理，占用: {} KB", usedDirectMemory / 1024);
-            cleanupOffHeapMemory();
-            log.info("清理完成");
-            return;
+        if (usedDirectMemory > THRESHOLD || usedHeapMemory > THRESHOLD) {
+            // 说明: 这里不再调用 System.gc()。显式 Full GC 既无法释放仍被连接持有的直接内存,
+            // 还会造成长时间的 STW 停顿; 内存边界应通过 JVM 参数(-Xmx / -XX:MaxDirectMemorySize)与连接治理(空闲超时/背压)来控制
+            log.warn("内存占用偏高, direct: {} MB, heap: {} MB", usedDirectMemory / 1024 / 1024, usedHeapMemory / 1024 / 1024);
         }
-
-        if (usedHeapMemory > THRESHOLD) {
-            log.info("堆内存过高，开始清理，占用: {} KB", usedHeapMemory);
-            cleanupOffHeapMemory();
-            log.info("清理完成");
-        }
-    }
-
-    private void cleanupOffHeapMemory() {
-        System.gc();
-        cleanupDirectBuffers();
     }
 
     private long getDirectMemoryUsage() {
@@ -63,9 +51,5 @@ public class MemClearEntry {
     private long getHeapMemoryUsage() {
         MemoryMXBean memBean = ManagementFactory.getMemoryMXBean();
         return memBean.getHeapMemoryUsage().getUsed();
-    }
-
-    private void cleanupDirectBuffers() {
-        // 实现具体的清理逻辑
     }
 }

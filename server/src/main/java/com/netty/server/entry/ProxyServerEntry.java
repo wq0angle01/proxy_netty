@@ -4,11 +4,13 @@ import com.beust.jcommander.internal.Maps;
 import com.netty.server.config.AppConfig;
 import com.netty.server.handler.AnalysisProxyHandler;
 import com.netty.server.handler.AnalysisWebSocketProxyHandler;
+import com.netty.server.handler.IdleCloseHandler;
 import com.netty.server.handler.ProxyLoaderHandler;
 import com.netty.server.provider.SslContextProvider;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
@@ -16,9 +18,8 @@ import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.websocketx.WebSocketServerProtocolHandler;
-import io.netty.handler.logging.LogLevel;
-import io.netty.handler.logging.LoggingHandler;
 import io.netty.handler.ssl.SslContext;
+import io.netty.handler.timeout.IdleStateHandler;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +34,11 @@ import java.util.concurrent.TimeUnit;
 @EnableAsync
 @Component
 public class ProxyServerEntry {
+
+    /**
+     * 单次 HTTP 请求聚合的最大字节数，防止超大请求/恶意请求直接把堆内存打爆
+     */
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
 
     @Autowired
     private AppConfig appConfig;
@@ -52,6 +58,8 @@ public class ProxyServerEntry {
             ServerBootstrap b = new ServerBootstrap();
             b.group(bossGroup, workerGroup)
                     .channel(NioServerSocketChannel.class)
+                    .option(ChannelOption.SO_BACKLOG, 128)
+                    .childOption(ChannelOption.SO_KEEPALIVE, true)
                     .childHandler(new ChannelInitializer<>() {
                         @Override
                         protected void initChannel(Channel ch) throws Exception {
@@ -61,9 +69,14 @@ public class ProxyServerEntry {
                                 String sinDefaultFile = appConfig.getSinDefaultFile();
                                 p.addLast(SslContextProvider.getSniHandler(sslContextMap,sinDefaultFile.trim()));
                             }
-                            p.addLast(new LoggingHandler(LogLevel.DEBUG)); // 添加日志处理器，输出 SSL 握手过程中的详细信息
+                            // 空闲连接自动关闭，防止半开/僵尸连接长期占用内存，0 表示关闭该功能
+                            Long idleTimeoutSeconds = appConfig.getChannelIdleTimeoutSeconds();
+                            if (idleTimeoutSeconds != null && idleTimeoutSeconds > 0) {
+                                p.addLast(new IdleStateHandler(0, 0, idleTimeoutSeconds, TimeUnit.SECONDS));
+                                p.addLast(new IdleCloseHandler());
+                            }
                             p.addLast(new HttpServerCodec());
-                            p.addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                            p.addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
                             p.addLast(new ProxyLoaderHandler(appConfig));
                         }
                     });

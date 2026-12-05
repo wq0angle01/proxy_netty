@@ -141,6 +141,7 @@ proxy install
 | `ssl.jks.path` | JKS 证书所在目录 |
 | `ssl.jks.file.password` | 证书配置，格式 `证书文件名:密码`，多个证书用英文逗号分隔（SNI 多域名） |
 | `sin.default.file` | SNI 未匹配到域名时回落的默认证书文件名 |
+| `channel.idle.timeout.seconds` | 连接空闲超时秒数（默认 1800，`0` 表示不启用），超时自动关闭空闲连接，防止半开连接堆积 |
 
 启动时通过 VM 参数 `-Dconfig.dir=<配置目录>` 指定 `proxy-server.properties` 所在目录。
 
@@ -176,6 +177,7 @@ mvn clean package -DskipTests
 - 客户端暂不支持 iOS
 - 部分设备不支持 HTTPS 代理，只能使用客户端模式
 - WebSocket 模式逻辑复杂，可能存在未知 bug，并发性能仍需要持续验证
+- 普通 HTTP 请求体上限为 16MB（CONNECT / HTTPS 隧道流量不受影响）
 
 ## 安全说明
 

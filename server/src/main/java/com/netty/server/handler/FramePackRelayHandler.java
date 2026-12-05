@@ -36,7 +36,17 @@ public class FramePackRelayHandler extends ChannelDuplexHandler {
               inboundChannel.writeAndFlush 会触发 local 或 future 的channel.writeAndFlush,也就是调用当前类重写的write方法
               而重写的write方法里的 ctx.channel() 也就是inboundChannel
             */
-            inboundChannel.writeAndFlush(msg).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
+            inboundChannel.writeAndFlush(msg).addListener(future -> {
+                if (!future.isSuccess()) {
+                    // 写失败时两端都要关闭，避免残留半开连接
+                    ctx.close();
+                    inboundChannel.close();
+                }
+            });
+            // 对端写缓冲达到高水位时暂停读取，防止数据在内存中无限堆积
+            if (!inboundChannel.isWritable()) {
+                ctx.channel().config().setAutoRead(false);
+            }
         } else {
             ReferenceCountUtil.release(msg);
             ctx.close();
@@ -86,5 +96,23 @@ public class FramePackRelayHandler extends ChannelDuplexHandler {
     @Override
     public void handlerAdded(ChannelHandlerContext ctx) {
         log.debug("Websocket帧互转TCP流的通道建立");
+    }
+
+    @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+        // 当前通道恢复可写后，恢复读取对端通道
+        if (inboundChannel != null) {
+            inboundChannel.config().setAutoRead(ctx.channel().isWritable());
+        }
+        ctx.fireChannelWritabilityChanged();
+    }
+
+    @Override
+    public void channelInactive(ChannelHandlerContext ctx) {
+        // 一侧断开时同步关闭另一侧，避免WS通道或目标连接变成僵尸通道长期占用内存
+        if (inboundChannel != null && inboundChannel.isActive()) {
+            inboundChannel.close();
+        }
+        ctx.fireChannelInactive();
     }
 }

@@ -64,6 +64,9 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
 //                    WebSocketFrame frame = WebSocketUtil.convertToBinaryWebSocketFrame(response);
                     // 写入并刷新到inboundChannel
                     ctx.writeAndFlush(frame);
+                    // CONNECT 请求不会转发给目标服务器，转换为帧后需要手动释放
+                    ReferenceCountUtil.release(response);
+                    ReferenceCountUtil.release(httpRequest);
 
                     /*
                     释放该请求的全局监听的http解析器,不再解析TCP流并透明转发后续生命周期内的所有请求
@@ -75,7 +78,7 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
 
                 } else {
                     log.info("Request to target server | uri:{}",uri);
-
+                    // writeAndFlush 会转移所有权，由目标通道负责释放，这里不能再手动释放
                     future.channel().writeAndFlush(httpRequest);
                 }
 
@@ -85,6 +88,7 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
                 ctx.pipeline().addLast(new FramePackRelayHandler(future.channel(), ChannelFlowEnum.FUTURE_CHANNEL_FLOW));
             } else {
                 // 连接失败，向客户端发送 500 错误
+                ReferenceCountUtil.release(httpRequest);
                 ctx.writeAndFlush(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.INTERNAL_SERVER_ERROR));
                 ctx.close();
             }
@@ -120,9 +124,8 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
                 }
             }
 
-            // HTTP请求处理及转发
+            // HTTP请求处理及转发（请求的释放由 handleHttpRequest 根据转发结果处理）
             handleHttpRequest(ctx, host, port, request);
-            ReferenceCountUtil.release(request);
 
         } else if (frame instanceof BinaryWebSocketFrame) {
             log.debug("WebSocket Frame: {}", frame.content().toString(CharsetUtil.UTF_8));

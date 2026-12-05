@@ -32,4 +32,10 @@ public class AppConfig {
 
     @Value("${sin.default.file}")
     private String sinDefaultFile;
+
+    /**
+     * 连接空闲超时秒数，超时后自动关闭连接，0 表示不启用
+     */
+    @Value("${channel.idle.timeout.seconds:1800}")
+    private Long channelIdleTimeoutSeconds;
 }
