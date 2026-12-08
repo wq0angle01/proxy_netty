@@ -7,6 +7,7 @@ import com.netty.common.mux.MuxFrame;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelFutureListener;
@@ -16,6 +17,7 @@ import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoop;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.handler.codec.http.DefaultFullHttpResponse;
 import io.netty.handler.codec.http.DefaultHttpHeaders;
 import io.netty.handler.codec.http.FullHttpRequest;
@@ -59,7 +61,7 @@ public class MuxClient {
 
     private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
     private static final int MAX_WS_FRAME_LENGTH = 1024 * 1024;
-    private static final int MAX_LOCAL_PENDING_BYTES = 256 * 1024;
+    private static final int MAX_LOCAL_PENDING_BYTES = 4 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
     private static final String MUX_WEBSOCKET_PATH = "/websocket/mux";
 
@@ -97,12 +99,15 @@ public class MuxClient {
      */
     public void openStream(MuxLocalHandler handler, ChannelHandlerContext ctx, FullHttpRequest request) {
         int streamId = streamIdGenerator.getAndIncrement();
+        // OPEN帧只带请求头, 请求体走DATA帧流式发送: 否则大请求体的base64 JSON会超出单帧上限, 整条复用通道会被判协议违规
         HttpRequestDTO dto = buildRequestDto(request);
+        ByteBuf body = copyBody(request);
         boolean connectMethod = request.method() == HttpMethod.CONNECT;
 
         Future<Channel> ready = ensureConnected(ctx.channel().eventLoop());
         ready.addListener((GenericFutureListener<Future<Channel>>) future -> {
             if (!future.isSuccess() || !isReady()) {
+                body.release();
                 log.error("多路复用通道连接失败, {}:{}", appConfig.getRemoteHost(), appConfig.getRemotePort(),
                         future.cause());
                 ctx.writeAndFlush(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.BAD_GATEWAY))
@@ -112,6 +117,7 @@ public class MuxClient {
             ctx.channel().eventLoop().execute(() -> {
                 if (!ctx.channel().isActive()) {
                     // 连接建立期间本地连接已关闭
+                    body.release();
                     return;
                 }
                 MuxLocalStream stream = new MuxLocalStream(streamId, ctx.channel(), connectMethod);
@@ -130,6 +136,12 @@ public class MuxClient {
                     ctx.pipeline().addLast(new MuxLocalRelayHandler(this, streamId));
                 }
                 sendFrame(MuxFrame.open(streamId, JSON.toJSONString(dto)));
+                // 请求体按64KB切分紧跟OPEN发送, 服务端在目标连接建立前会先有界缓存再补写
+                if (body.isReadable()) {
+                    sendData(streamId, body);
+                } else {
+                    body.release();
+                }
                 if (wsChannel == null || !wsChannel.isActive()) {
                     streams.remove(streamId);
                     stream.closeLocal();
@@ -143,10 +155,16 @@ public class MuxClient {
     private HttpRequestDTO buildRequestDto(FullHttpRequest request) {
         Map<String, String> headers = request.headers().entries().stream()
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (first, second) -> first));
+        // 请求体不放进OPEN帧, 由copyBody单独流式发送
+        return new HttpRequestDTO(request.uri(), request.method().name(), request.protocolVersion().text(), headers, null);
+    }
+
+    /**
+     * 复制请求体: FullHttpRequest处理完即被释放, 异步发送需要独立副本
+     */
+    private ByteBuf copyBody(FullHttpRequest request) {
         ByteBuf content = request.content();
-        byte[] body = new byte[content.readableBytes()];
-        content.getBytes(content.readerIndex(), body);
-        return new HttpRequestDTO(request.uri(), request.method().name(), request.protocolVersion().text(), headers, body);
+        return content.isReadable() ? Unpooled.copiedBuffer(content) : Unpooled.EMPTY_BUFFER;
     }
 
     /**
@@ -167,6 +185,10 @@ public class MuxClient {
             bootstrap.group(eventLoop)
                     .channel(NioSocketChannel.class)
                     .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CONNECT_TIMEOUT_MILLIS)
+                    // 大流量场景下默认64KB写水位会让通道频繁在可写/不可写间抖动
+                    .option(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(512 * 1024, 2 * 1024 * 1024))
+                    // 固定64KB读缓冲, 减少每帧WS封装+TLS记录次数
+                    .option(ChannelOption.RCVBUF_ALLOCATOR, new AdaptiveRecvByteBufAllocator(64 * 1024, 64 * 1024, 64 * 1024))
                     .handler(new ChannelInitializer<SocketChannel>() {
                         @Override
                         protected void initChannel(SocketChannel ch) throws Exception {
@@ -278,6 +300,7 @@ public class MuxClient {
     private void onPendingOverflow(int streamId) {
         MuxLocalStream stream = streams.remove(streamId);
         if (stream != null) {
+            log.warn("多路复用流本地写入拥塞, streamId:{}, 已缓存:{}字节, 重置该流", streamId, stream.pendingBytes);
             stream.closeLocal();
             sendFrame(MuxFrame.reset(streamId, "local too slow"));
         }

@@ -38,14 +38,31 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
     private Channel websocketChannel; // WebSocket连接的通道
     private final AppConfig appConfig;
 
+    /** 客户端SSL上下文与目标地址无关, 全局复用一份, 避免每条本地连接都重建SslContext(分段请求建连频密) */
+    private static volatile SslContext clientSslContext;
+
     public FillWebSocketProxyHandler(AppConfig appConfig) throws Exception {
         this.remoteHost = appConfig.getRemoteHost();
         this.remotePort = appConfig.getRemotePort();
         this.appConfig = appConfig;
-        this.sslContext = SslContextBuilder.forClient()
-                .protocols("TLSv1.1", "TLSv1.2", "TLSv1.3")
-                .ciphers(null)  // 默认使用所有可用的加密套件
-                .build();
+        this.sslContext = getClientSslContext();
+    }
+
+    private static SslContext getClientSslContext() throws Exception {
+        SslContext context = clientSslContext;
+        if (context == null) {
+            synchronized (FillWebSocketProxyHandler.class) {
+                context = clientSslContext;
+                if (context == null) {
+                    context = SslContextBuilder.forClient()
+                            .protocols("TLSv1.1", "TLSv1.2", "TLSv1.3")
+                            .ciphers(null)  // 默认使用所有可用的加密套件
+                            .build();
+                    clientSslContext = context;
+                }
+            }
+        }
+        return context;
     }
 
     @Override
@@ -80,6 +97,10 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
         Bootstrap b = new Bootstrap();
         b.group(ctx.channel().eventLoop())
                 .channel(NioSocketChannel.class)
+                // WebSocket通道固定64KB读缓冲, 避免起播阶段大量小帧
+                .option(ChannelOption.RCVBUF_ALLOCATOR, new AdaptiveRecvByteBufAllocator(64 * 1024, 64 * 1024, 64 * 1024))
+                // 写水位放宽, 避免高延迟链路上频繁进入不可写状态
+                .option(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(512 * 1024, 2 * 1024 * 1024))
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) {

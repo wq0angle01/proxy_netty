@@ -40,6 +40,10 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
         Bootstrap b = new Bootstrap();
         b.group(ctx.channel().eventLoop())
                 .channel(NioSocketChannel.class)
+                // 目标连接读取的下载数据, 固定64KB读缓冲减少小帧与系统调用
+                .option(ChannelOption.RCVBUF_ALLOCATOR, new AdaptiveRecvByteBufAllocator(64 * 1024, 64 * 1024, 64 * 1024))
+                // 写水位放宽, 避免WebSocket通道在不可写/可写之间高频振荡
+                .option(ChannelOption.WRITE_BUFFER_WATER_MARK, new WriteBufferWaterMark(512 * 1024, 2 * 1024 * 1024))
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) {

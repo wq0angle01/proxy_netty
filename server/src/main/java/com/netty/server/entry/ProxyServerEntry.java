@@ -8,11 +8,13 @@ import com.netty.server.handler.IdleCloseHandler;
 import com.netty.server.handler.ProxyLoaderHandler;
 import com.netty.server.provider.SslContextProvider;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
@@ -60,6 +62,12 @@ public class ProxyServerEntry {
                     .channel(NioServerSocketChannel.class)
                     .option(ChannelOption.SO_BACKLOG, 128)
                     .childOption(ChannelOption.SO_KEEPALIVE, true)
+                    // 隧道以64KB为单位收数据, 避免自适应小缓冲在起播/分段请求阶段产生大量小帧(每帧一次WS封装+TLS记录)
+                    .childOption(ChannelOption.RCVBUF_ALLOCATOR,
+                            new AdaptiveRecvByteBufAllocator(64 * 1024, 64 * 1024, 64 * 1024))
+                    // 大流量场景: 默认32KB/64KB写水位会在CDN高延迟链路上频繁触发"暂停读取/恢复", 把吞吐压到每RTT几十KB
+                    .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK,
+                            new WriteBufferWaterMark(1024 * 1024, 4 * 1024 * 1024))
                     .childHandler(new ChannelInitializer<>() {
                         @Override
                         protected void initChannel(Channel ch) throws Exception {

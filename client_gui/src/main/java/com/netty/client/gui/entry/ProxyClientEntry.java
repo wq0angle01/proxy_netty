@@ -8,10 +8,12 @@ import com.netty.client.gui.controller.MainController;
 import com.netty.client.gui.handler.FillProxyHandler;
 import com.netty.client.gui.handler.FillWebSocketProxyHandler;
 import io.netty.bootstrap.ServerBootstrap;
+import io.netty.channel.AdaptiveRecvByteBufAllocator;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.WriteBufferWaterMark;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
@@ -52,6 +54,12 @@ public class ProxyClientEntry {
             ServerBootstrap b = new ServerBootstrap();
             b.group(bossGroup, workerGroup)
                     .channel(NioServerSocketChannel.class)
+                    // 大流量场景下提高本地连接的写缓冲水位，避免频繁进入不可写状态
+                    .childOption(io.netty.channel.ChannelOption.WRITE_BUFFER_WATER_MARK,
+                            new WriteBufferWaterMark(1024 * 1024, 4 * 1024 * 1024))
+                    // 隧道以64KB为单位收数据, 避免自适应小缓冲产生大量小帧
+                    .childOption(io.netty.channel.ChannelOption.RCVBUF_ALLOCATOR,
+                            new AdaptiveRecvByteBufAllocator(64 * 1024, 64 * 1024, 64 * 1024))
                     // 添加日志处理器
 //                .handler(new LoggingHandler(LogLevel.DEBUG))
                     .childHandler(new ChannelInitializer<SocketChannel>() {

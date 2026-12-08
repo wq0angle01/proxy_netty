@@ -24,6 +24,9 @@ public class ProxyLoaderHandler extends SimpleChannelInboundHandler<Object> {
     /** 多路复用单帧上限(客户端数据帧为64KB+5字节头, 留足余量) */
     private static final int MUX_MAX_FRAME_LENGTH = 1024 * 1024;
 
+    /** legacy单帧上限: 首帧是带请求体的请求JSON(请求聚合上限16MB, base64后约21MB), 需留足余量 */
+    private static final int MAX_WS_FRAME_LENGTH = 32 * 1024 * 1024;
+
     private final AppConfig appConfig;
 
     public ProxyLoaderHandler(AppConfig appConfig) {
@@ -44,7 +47,7 @@ public class ProxyLoaderHandler extends SimpleChannelInboundHandler<Object> {
                         ctx.pipeline().addLast(new MuxWebSocketServerHandler(ctx.channel()));
                     } else {
                         // 如果是WebSocket请求，则添加WebSocket相关的处理器
-                        ctx.pipeline().addLast(new WebSocketServerProtocolHandler("/websocket")); // websocket握手路径
+                        ctx.pipeline().addLast(new WebSocketServerProtocolHandler("/websocket", null, false, MAX_WS_FRAME_LENGTH)); // websocket握手路径
                         ctx.pipeline().addLast(new AnalysisWebSocketProxyHandler()); // WebSocket帧处理器
                     }
                 } else {

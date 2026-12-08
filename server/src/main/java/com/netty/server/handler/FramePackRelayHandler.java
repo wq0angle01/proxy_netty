@@ -58,8 +58,9 @@ public class FramePackRelayHandler extends ChannelDuplexHandler {
         switch (msg) {
             case BinaryWebSocketFrame frame -> {
 //                log.debug("Websocket二进制帧转TCP流", frame.content().toString(CharsetUtil.UTF_8));
+                // 透传原始promise, 否则上游的写失败监听永远不会被触发, 连接会静默卡死
                 ByteBuf buf = frame.content();
-                ctx.writeAndFlush(buf);
+                ctx.writeAndFlush(buf, promise);
             }
             case TextWebSocketFrame frame -> {
 //                log.debug("Websocket文本帧,frame:{}", frame.text());
