@@ -3,6 +3,7 @@ package com.netty.server.handler;
 import com.netty.common.entity.*;
 import com.netty.server.config.AppConfig;
 import io.netty.bootstrap.Bootstrap;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.*;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioSocketChannel;
@@ -19,6 +20,9 @@ import java.net.URISyntaxException;
 
 @Slf4j
 public class AnalysisProxyHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
+
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
+
 
     private final AppConfig appConfig;
 
@@ -39,10 +43,12 @@ public class AnalysisProxyHandler extends SimpleChannelInboundHandler<FullHttpRe
         }else {
             forwardRequest(request,targetConnect);
         }
-        handleConnectRequest(ctx, request, targetConnect);
+        // 非CONNECT请求需要在异步回调中继续使用，提前复制请求内容（原请求在channelRead0返回后会被释放）
+        FullHttpRequest forwardReq = request.method() == HttpMethod.CONNECT ? null : copyRequest(request);
+        handleConnectRequest(ctx, request, targetConnect, forwardReq);
     }
 
-    private void handleConnectRequest(ChannelHandlerContext ctx, FullHttpRequest request,TargetConnectDTO targetConnect) {
+    private void handleConnectRequest(ChannelHandlerContext ctx, FullHttpRequest request,TargetConnectDTO targetConnect, FullHttpRequest forwardReq) {
         Bootstrap b = new Bootstrap();
         b.group(ctx.channel().eventLoop())
                 .channel(NioSocketChannel.class)
@@ -52,7 +58,7 @@ public class AnalysisProxyHandler extends SimpleChannelInboundHandler<FullHttpRe
                         if (request.method() != HttpMethod.CONNECT) {
                             // 添加HTTP处理器
                             ch.pipeline().addLast(new HttpClientCodec());
-                            ch.pipeline().addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                            ch.pipeline().addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
                         }
                         // 仅添加用于转发的handler,代理服务端无需SSL处理，因为握手过程处理交由代理客户端处理
                         ch.pipeline().addLast(new RelayHandler(ctx.channel()));
@@ -78,11 +84,7 @@ public class AnalysisProxyHandler extends SimpleChannelInboundHandler<FullHttpRe
                         removeCheckHttpHandler(ctx, HttpObjectAggregator.class);
                     }else{
                         log.info("proxy request to target server");
-                        FullHttpRequest forwardRequest = new DefaultFullHttpRequest(
-                                request.protocolVersion(), request.method(), request.uri());
-                        forwardRequest.headers().set(request.headers());
-                        forwardRequest.content().writeBytes(request.content()); // 添加请求体
-                        future.channel().writeAndFlush(forwardRequest);
+                        future.channel().writeAndFlush(forwardReq);
                     }
 
                     // 流处理器替换,不再涉及请求的操作,只透明转发请求
@@ -90,14 +92,12 @@ public class AnalysisProxyHandler extends SimpleChannelInboundHandler<FullHttpRe
                     ctx.pipeline().addLast(new RelayHandler(future.channel()));  // 添加用于转发的handler
                 }else {
                     log.info("request body to target server");
-                    // 构建新请求转发到服务端
-                    FullHttpRequest forwardRequest = new DefaultFullHttpRequest(
-                            request.protocolVersion(), request.method(), request.uri());
-                    forwardRequest.headers().set(request.headers());
-                    future.channel().writeAndFlush(forwardRequest);
+                    // 转发到伪装网站
+                    future.channel().writeAndFlush(forwardReq);
                 }
             } else {
-                // 连接失败，向客户端发送 500 错误
+                // 连接失败，释放未发出的请求并返回 500
+                ReferenceCountUtil.release(forwardReq);
                 ctx.writeAndFlush(new DefaultFullHttpResponse(HttpVersion.HTTP_1_1, HttpResponseStatus.INTERNAL_SERVER_ERROR));
                 ctx.close();
             }
@@ -122,6 +122,14 @@ public class AnalysisProxyHandler extends SimpleChannelInboundHandler<FullHttpRe
                 targetConnect.setPort(uri.getScheme().equals("https") ? 443 : 80); // 默认端口
             }
         }
+    }
+
+    private FullHttpRequest copyRequest(FullHttpRequest request) {
+        FullHttpRequest copy = new DefaultFullHttpRequest(
+                request.protocolVersion(), request.method(), request.uri(),
+                Unpooled.copiedBuffer(request.content()));
+        copy.headers().set(request.headers());
+        return copy;
     }
 
     private void removeCheckHttpHandler(ChannelHandlerContext ctx, Class<? extends ChannelHandler> clazz) {

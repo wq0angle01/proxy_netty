@@ -23,6 +23,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class ProxyClientEntry {
 
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
+
     private static EventLoopGroup bossGroup;
     private static EventLoopGroup workerGroup;
 
@@ -51,8 +53,8 @@ public class ProxyClientEntry {
                             ChannelPipeline p = ch.pipeline();
                             // HTTP编码处理器
                             p.addLast(new HttpServerCodec());
-                            // HTTP消息聚合处理器，避免半包问题
-                            p.addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                            // HTTP消息聚合处理器，避免半包问题（限制单请求体积，防止大请求撑爆内存）
+                            p.addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
                             p.addLast(new ProxyLoaderHandler(mainAppConfig));
                         }
                     });

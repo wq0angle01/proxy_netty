@@ -14,6 +14,7 @@ import io.netty.handler.codec.http.websocketx.*;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.handler.timeout.IdleStateHandler;
+import io.netty.util.ReferenceCountUtil;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -25,6 +26,11 @@ import java.util.stream.Collectors;
 
 @Slf4j
 public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
+
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
+
+    // 单帧上限需大于服务端聚合响应上限，避免大响应帧被解码器直接拒绝
+    private static final int MAX_WS_FRAME_LENGTH = 32 * 1024 * 1024;
 
     private final String remoteHost;
     private final int remotePort;
@@ -68,7 +74,7 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
         }
         URI uri = new URI(wsUri + remoteHost + ":" + remotePort + "/websocket");
         handshaker = WebSocketClientHandshakerFactory
-                .newHandshaker(uri, WebSocketVersion.V13, null, false, new DefaultHttpHeaders(), Integer.MAX_VALUE);
+                .newHandshaker(uri, WebSocketVersion.V13, null, false, new DefaultHttpHeaders(), MAX_WS_FRAME_LENGTH);
         WebSocketRelayHandler webSocketRelayHandler = new WebSocketRelayHandler(handshaker, ctx.channel(), ChannelFlowEnum.LOCAL_CHANNEL_FLOW);
 
         Bootstrap b = new Bootstrap();
@@ -82,7 +88,7 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
                             ch.pipeline().addLast(sslContext.newHandler(ch.alloc(), remoteHost, remotePort));
                         }
                         ch.pipeline().addLast(new HttpClientCodec());
-                        ch.pipeline().addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                        ch.pipeline().addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
 
                         // 读超时60秒，写超时30秒
                         ch.pipeline().addLast(new IdleStateHandler(60, 30, 0, TimeUnit.SECONDS));
@@ -92,20 +98,32 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
                 });
 
         FullHttpRequest requestNew = new DefaultFullHttpRequest(request.protocolVersion(), request.method(), request.uri());
-        requestNew.headers().add(request.headers());
+        requestNew.headers().set(request.headers());
 
         b.connect(remoteHost, remotePort).addListener((ChannelFutureListener) future -> {
             if (future.isSuccess()) {
                 websocketChannel = future.channel();
+                // 本地连接断开时关闭已建立的WebSocket通道，避免握手期间本地断开后WS通道被心跳保活成为僵尸通道
+                ctx.channel().closeFuture().addListener(closeFuture -> {
+                    if (websocketChannel != null && websocketChannel.isActive()) {
+                        websocketChannel.close();
+                    }
+                });
                 webSocketRelayHandler.handshakeFuture().addListener((ChannelFutureListener) handshakeFuture -> {
                     if (handshakeFuture.isSuccess()) {
-                        sendRequestOverWebSocket(ctx, requestNew);
+                        try {
+                            sendRequestOverWebSocket(ctx, requestNew);
+                        } finally {
+                            // 请求头已复制进DTO，原始载体可以释放
+                            ReferenceCountUtil.release(requestNew);
+                        }
                     } else {
                         log.error("WebSocket握手失败,{}:{}", remoteHost, remotePort);
                         MainController.appendToConsole("WebSocket握手失败 \n");
                         ctx.writeAndFlush(new DefaultFullHttpResponse(
                                 HttpVersion.HTTP_1_1, HttpResponseStatus.INTERNAL_SERVER_ERROR));
                         ctx.close();
+                        future.channel().close();
                     }
                 });
             } else {
@@ -120,22 +138,33 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
 
     private void sendRequestOverWebSocket(ChannelHandlerContext ctx, FullHttpRequest request) {
         if (websocketChannel != null && websocketChannel.isActive()) {
-            // 发送请求到代理服务端
-            Map<String, String> headers = request.headers().entries().stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+            // 本地连接已经断开（如握手期间被关闭），不要再继续转发，直接回收WS通道
+            if (!ctx.channel().isActive()) {
+                websocketChannel.close();
+                return;
+            }
+            // 发送请求到代理服务端（同名header保留首个值，避免重复key导致toMap抛异常）
+            Map<String, String> headers = request.headers().entries().stream()
+                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (first, second) -> first));
             byte[] byteArray = new byte[request.content().readableBytes()];
             request.content().getBytes(0, byteArray); // 从索引 0 开始读取
             HttpRequestDTO httpRequestDTO = new HttpRequestDTO(request.uri(), request.method().name(),
                     request.protocolVersion().text(), headers, byteArray);
             WebSocketFrame frame = new TextWebSocketFrame(JSON.toJSONString(httpRequestDTO));
-            websocketChannel.writeAndFlush(frame);
+            websocketChannel.writeAndFlush(frame).addListener(future -> {
+                if (!future.isSuccess()) {
+                    // 写失败时两端都要关闭，避免残留半开连接
+                    ctx.close();
+                    websocketChannel.close();
+                }
+            });
 
             /*
             释放该请求的全局监听的http解析器,不再解析TCP流并透明转发后续生命周期内的所有请求
             如果为加密https请求，在完成服务端代理的connect请求回写后,转为SSL隧道模式
             只作为代理桥接器使用，不会涉及到请求的操作，如解密请求或过滤请求，当然在websocket中多了一步帧转化的操作
              */
-            removeCheckHttpHandler(websocketChannel.pipeline(), HttpServerCodec.class);
-            removeCheckHttpHandler(websocketChannel.pipeline(), HttpObjectAggregator.class);
+            // 注意: WS通道上的HttpClientCodec/HttpObjectAggregator由Netty的handshaker在握手完成时自动替换为WS编解码器，无需手动处理
             removeCheckHttpHandler(ctx.pipeline(), HttpServerCodec.class);
             removeCheckHttpHandler(ctx.pipeline(), HttpObjectAggregator.class);
 
@@ -148,7 +177,7 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        if (cause instanceof IOException && cause.getMessage().contains("Connection reset")) {
+        if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().contains("Connection reset")) {
             log.debug("Connection was reset by the peer");
         } else {
             log.error("Error occurred in FillProxyHandler", cause);

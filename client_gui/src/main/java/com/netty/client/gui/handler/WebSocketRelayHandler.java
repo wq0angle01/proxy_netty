@@ -4,7 +4,6 @@ import com.netty.client.gui.controller.MainController;
 import com.netty.common.enums.ChannelFlowEnum;
 import com.netty.common.util.WebSocketUtil;
 import io.netty.buffer.ByteBuf;
-import io.netty.buffer.Unpooled;
 import io.netty.channel.*;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.websocketx.*;
@@ -51,12 +50,11 @@ public class WebSocketRelayHandler extends ChannelDuplexHandler {
 
     @Override
     public void channelInactive(ChannelHandlerContext ctx) {
-        if (channelFlow != ChannelFlowEnum.LOCAL_CHANNEL_FLOW) {
-            log.debug("本地通道不再活跃!");
-            if (inboundChannel != null && inboundChannel.isActive()) {
-                inboundChannel.close();
-            }
+        // 任意一侧断开都同步关闭对端，避免对端连接变成长期占用资源的僵尸通道（如握手期间本地断开后WS通道被心跳保活）
+        if (inboundChannel != null && inboundChannel.isActive()) {
+            inboundChannel.close();
         }
+        ctx.fireChannelInactive();
     }
 
     @Override
@@ -80,8 +78,33 @@ public class WebSocketRelayHandler extends ChannelDuplexHandler {
           inboundChannel.writeAndFlush 会触发 local 或 future 的channel.writeAndFlush,也就是调用当前类重写的write方法
           而重写的write方法里的 ctx.channel() 也就是inboundChannel
          */
+        // 心跳/关闭帧只用于连接保活控制，不能透传给本地TCP连接（本地管线没有WS编码器，透传会直接报错断链）
+        if (msg instanceof PongWebSocketFrame) {
+            ReferenceCountUtil.release(msg);
+            return;
+        }
+        if (msg instanceof PingWebSocketFrame pingFrame) {
+            ctx.writeAndFlush(new PongWebSocketFrame(pingFrame.content().retain()));
+            ReferenceCountUtil.release(msg);
+            return;
+        }
+        if (msg instanceof CloseWebSocketFrame) {
+            ReferenceCountUtil.release(msg);
+            ctx.close();
+            return;
+        }
         if (inboundChannel.isActive()) {
-            inboundChannel.writeAndFlush(msg).addListener(ChannelFutureListener.CLOSE_ON_FAILURE);
+            inboundChannel.writeAndFlush(msg).addListener(future -> {
+                if (!future.isSuccess()) {
+                    // 写失败时两端都要关闭，避免残留半开连接
+                    ctx.close();
+                    inboundChannel.close();
+                }
+            });
+            // 对端写缓冲达到高水位时暂停读取，防止数据在内存中无限堆积
+            if (!inboundChannel.isWritable()) {
+                ctx.channel().config().setAutoRead(false);
+            }
         } else {
             ReferenceCountUtil.release(msg);
             ctx.channel().close();
@@ -94,16 +117,20 @@ public class WebSocketRelayHandler extends ChannelDuplexHandler {
             case BinaryWebSocketFrame frame -> {
 //                log.debug("Websocket二进制帧转TCP流,frame:{}", frame.content().toString(CharsetUtil.UTF_8));
                 ByteBuf buf = frame.content();
-                ctx.writeAndFlush(buf);
+                ctx.writeAndFlush(buf, promise);
             }
             case TextWebSocketFrame frame -> {
                 String text = frame.text();
-                if (text.contains(WebSocketUtil.frameHead)) {
+                if (text.startsWith(WebSocketUtil.frameHead)) {
 //                    log.debug("Websocket文本帧转TCP流,frame:{}", frame.text());
-                    text = text.substring(WebSocketUtil.frameHead.length());
-                    ByteBuf content = Unpooled.buffer();
-                    content.writeBytes(text.getBytes(StandardCharsets.UTF_8));
-                    ctx.writeAndFlush(content);
+                    try {
+                        ByteBuf content = ctx.alloc().buffer();
+                        content.writeBytes(text.substring(WebSocketUtil.frameHead.length()).getBytes(StandardCharsets.UTF_8));
+                        ctx.writeAndFlush(content, promise);
+                    } finally {
+                        // 原帧不再向下传递，必须释放，否则文本帧内容会泄漏
+                        ReferenceCountUtil.release(frame);
+                    }
                 } else {
                     super.write(ctx, msg, promise);
                 }
@@ -119,15 +146,24 @@ public class WebSocketRelayHandler extends ChannelDuplexHandler {
     }
 
     @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) {
+        // 当前通道恢复可写后，恢复读取对端通道
+        if (inboundChannel != null) {
+            inboundChannel.config().setAutoRead(ctx.channel().isWritable());
+        }
+        ctx.fireChannelWritabilityChanged();
+    }
+
+    @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        if (cause instanceof IOException && cause.getMessage().contains("Connection reset")) {
+        if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().contains("Connection reset")) {
             log.debug("Connection was reset by the peer");
         } else {
             MainController.appendToConsole("Error occurred in WebSocketRelayHandler + \n");
             log.error("Error occurred in WebSocketRelayHandler,channelFlow:{}", channelFlow.getMsg(), cause);
         }
         // 异常处理
-        if (!handshakeFuture.isDone()) {
+        if (handshakeFuture != null && !handshakeFuture.isDone()) {
             handshakeFuture.setFailure(cause);
         }
         ctx.close();
@@ -152,5 +188,6 @@ public class WebSocketRelayHandler extends ChannelDuplexHandler {
                 ctx.writeAndFlush(new PingWebSocketFrame());
             }
         }
+        ctx.fireUserEventTriggered(evt);
     }
 }

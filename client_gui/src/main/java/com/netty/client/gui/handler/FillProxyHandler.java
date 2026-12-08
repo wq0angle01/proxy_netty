@@ -9,14 +9,16 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.http.*;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
+import io.netty.buffer.Unpooled;
+import io.netty.util.ReferenceCountUtil;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.net.URI;
-import java.net.URISyntaxException;
 
 @Slf4j
 public class FillProxyHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
+
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
 
     private final String remoteHost;
     private final int remotePort;
@@ -41,13 +43,14 @@ public class FillProxyHandler extends SimpleChannelInboundHandler<FullHttpReques
     }
 
     private void handleConnect(ChannelHandlerContext ctx, FullHttpRequest request) {
+        // 复制请求体：原请求在本方法返回后会被自动释放，且共享同一个ByteBuf会导致请求体被重复写入
         FullHttpRequest forwardRequest = new DefaultFullHttpRequest(
-                request.protocolVersion(), request.method(), request.uri(), request.content());
+                request.protocolVersion(), request.method(), request.uri(),
+                Unpooled.copiedBuffer(request.content()));
 
-        forwardRequest.headers().add(request.headers());
+        forwardRequest.headers().set(request.headers());
         //添加代理标识,主要用以区分伪装网站访问、代理请求转发请求(connect请求 或 解密的https请求)
-        forwardRequest.headers().add("Proxy-Target-Enable", true);
-        forwardRequest.content().writeBytes(request.content()); // 添加请求体
+        forwardRequest.headers().set("Proxy-Target-Enable", true);
 
         // 连接到目标服务器
         Bootstrap b = new Bootstrap();
@@ -62,13 +65,12 @@ public class FillProxyHandler extends SimpleChannelInboundHandler<FullHttpReques
                         }
 //                        ch.pipeline().addLast(new LoggingHandler(LogLevel.INFO)); // 添加日志处理器，输出 SSL 握手过程中的详细信息
                         ch.pipeline().addLast(new HttpClientCodec());
-                        ch.pipeline().addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                        ch.pipeline().addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
                         ch.pipeline().addLast(new RelayHandler(ctx.channel()));
                     }
                 });
 
         ChannelFuture connectFuture = b.connect(remoteHost, remotePort);
-        forwardRequest.retain();
         connectFuture.addListener((ChannelFutureListener) future -> {
             if (future.isSuccess()) {
                 //发送修改的请求
@@ -91,10 +93,12 @@ public class FillProxyHandler extends SimpleChannelInboundHandler<FullHttpReques
 
                 log.debug("send connect request to post , {}",request.uri());
             } else {
+                // 连接失败时请求不会发出，需要主动释放，否则请求体会泄漏
+                ReferenceCountUtil.release(forwardRequest);
                 log.error("Http连接至代理服务器失败,{}:{}", remoteHost, remotePort);
                 MainController.appendToConsole("Http连接至代理服务器失败," + remoteHost + ":" + remotePort + "\n");
                 ctx.writeAndFlush(new DefaultFullHttpResponse(
-                        HttpVersion.HTTP_1_1, HttpResponseStatus.INTERNAL_SERVER_ERROR));
+                        HttpVersion.HTTP_1_1, HttpResponseStatus.INTERNAL_SERVER_ERROR)).addListener(ChannelFutureListener.CLOSE);
             }
         });
     }
@@ -108,7 +112,7 @@ public class FillProxyHandler extends SimpleChannelInboundHandler<FullHttpReques
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        if (cause instanceof IOException && cause.getMessage().contains("Connection reset")) {
+        if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().contains("Connection reset")) {
             log.debug("Connection was reset by the peer");
         } else {
             log.error("Error occurred in FillProxyHandler", cause);

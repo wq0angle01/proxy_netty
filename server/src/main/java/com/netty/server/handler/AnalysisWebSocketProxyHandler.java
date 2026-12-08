@@ -22,6 +22,9 @@ import java.time.LocalDate;
 @Slf4j
 public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<WebSocketFrame> {
 
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
+
+
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, WebSocketFrame msg) throws URISyntaxException {
         if (msg != null) {
@@ -45,7 +48,7 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
                         if (httpRequest.method() != HttpMethod.CONNECT) {
                             // 添加HTTP处理器
                             ch.pipeline().addLast(new HttpClientCodec());
-                            ch.pipeline().addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                            ch.pipeline().addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
                         }
                         ch.pipeline().addLast(new FramePackRelayHandler(ctx.channel(), ChannelFlowEnum.LOCAL_CHANNEL_FLOW));
                     }

@@ -9,6 +9,8 @@ import io.netty.channel.socket.nio.NioSocketChannel;
 import io.netty.handler.codec.http.*;
 import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
+import io.netty.buffer.Unpooled;
+import io.netty.util.ReferenceCountUtil;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
@@ -17,6 +19,9 @@ import java.net.URISyntaxException;
 
 @Slf4j
 public class LocalProxyHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
+
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
+
 
     private AppConfig appConfig;
 
@@ -46,6 +51,8 @@ public class LocalProxyHandler extends SimpleChannelInboundHandler<FullHttpReque
                 port = uri.getScheme().equals("https") ? 443 : 80;
             }
         }
+        // 非CONNECT请求需要在异步回调中继续使用，提前复制请求内容（原请求在channelRead0返回后会被释放）
+        FullHttpRequest forwardRequest = request.method() == HttpMethod.CONNECT ? null : copyRequest(request);
         Bootstrap b = new Bootstrap();
         b.group(ctx.channel().eventLoop())
                 .channel(NioSocketChannel.class)
@@ -55,7 +62,7 @@ public class LocalProxyHandler extends SimpleChannelInboundHandler<FullHttpReque
                         if (request.method() != HttpMethod.CONNECT) {
                             // 添加HTTP处理器
                             ch.pipeline().addLast(new HttpClientCodec());
-                            ch.pipeline().addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                            ch.pipeline().addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
                         }
                         // 仅添加用于转发的handler,代理服务端无需SSL处理，因为握手过程处理交由代理客户端处理
                         ch.pipeline().addLast(new RelayHandler(ctx.channel()));
@@ -80,10 +87,6 @@ public class LocalProxyHandler extends SimpleChannelInboundHandler<FullHttpReque
                     removeCheckHttpHandler(ctx, HttpObjectAggregator.class);
                 }else{
                     log.debug("proxy Request to target server");
-                    FullHttpRequest forwardRequest = new DefaultFullHttpRequest(
-                            request.protocolVersion(), request.method(), request.uri());
-                    forwardRequest.headers().set(request.headers());
-                    forwardRequest.content().writeBytes(request.content()); // 添加请求体
                     future.channel().writeAndFlush(forwardRequest);
                 }
 
@@ -92,6 +95,8 @@ public class LocalProxyHandler extends SimpleChannelInboundHandler<FullHttpReque
                 ctx.pipeline().addLast(new RelayHandler(future.channel()));  // 添加用于转发的handler
 
             } else {
+                // 连接失败时请求不会发出，需要主动释放，否则请求体会泄漏
+                ReferenceCountUtil.release(forwardRequest);
                 log.error("Http连接至目标服务器失败,{}:{}", host, finalPort);
                 MainController.appendToConsole("Http连接至目标服务器失败," + host + ":" + finalPort + "\n");
                 // 连接失败，向客户端发送 500 错误
@@ -99,6 +104,14 @@ public class LocalProxyHandler extends SimpleChannelInboundHandler<FullHttpReque
                 ctx.close();
             }
         });
+    }
+
+    private FullHttpRequest copyRequest(FullHttpRequest request) {
+        FullHttpRequest copy = new DefaultFullHttpRequest(
+                request.protocolVersion(), request.method(), request.uri(),
+                Unpooled.copiedBuffer(request.content()));
+        copy.headers().set(request.headers());
+        return copy;
     }
 
     private void removeCheckHttpHandler(ChannelHandlerContext ctx, Class<? extends ChannelHandler> clazz) {
@@ -110,7 +123,7 @@ public class LocalProxyHandler extends SimpleChannelInboundHandler<FullHttpReque
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        if (cause instanceof IOException && cause.getMessage().contains("Connection reset")) {
+        if (cause instanceof IOException && cause.getMessage() != null && cause.getMessage().contains("Connection reset")) {
             log.debug("Connection was reset by the peer");
         } else {
             log.error("Error occurred in FillProxyHandler", cause);

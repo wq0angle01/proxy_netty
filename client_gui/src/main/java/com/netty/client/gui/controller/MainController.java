@@ -17,6 +17,10 @@ import javafx.stage.Stage;
 import java.util.Objects;
 
 public class MainController {
+
+    // 控制台最多保留的字符数，防止客户端长时间运行后 TextArea 无限增长导致内存持续上涨
+    private static final int MAX_CONSOLE_LENGTH = 20000;
+
     @FXML
     public TextArea mainConsole;
 
@@ -99,6 +103,15 @@ public class MainController {
     }
 
     public static void appendToConsole(String text) {
-        Platform.runLater(() -> consoleText.appendText(text));
+        Platform.runLater(() -> {
+            TextArea console = consoleText;
+            if (console == null) {
+                return;
+            }
+            console.appendText(text);
+            if (console.getLength() > MAX_CONSOLE_LENGTH) {
+                console.deleteText(0, console.getLength() - MAX_CONSOLE_LENGTH);
+            }
+        });
     }
 }

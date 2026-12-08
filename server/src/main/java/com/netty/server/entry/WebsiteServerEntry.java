@@ -25,6 +25,9 @@ import java.nio.file.Path;
 @Component
 public class WebsiteServerEntry {
 
+    private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
+
+
     /**
      * 启动静态网站服务(部署伪装网站, 应对流量嗅探并提高隐蔽性)
      */
@@ -42,7 +45,7 @@ public class WebsiteServerEntry {
                         @Override
                         public void initChannel(SocketChannel ch) {
                             ch.pipeline().addLast(new HttpServerCodec());
-                            ch.pipeline().addLast(new HttpObjectAggregator(Integer.MAX_VALUE));
+                            ch.pipeline().addLast(new HttpObjectAggregator(MAX_HTTP_CONTENT_LENGTH));
                             ch.pipeline().addLast(new StaticFileServerHandler(new File(websiteDirectory)));
                         }
                     });
