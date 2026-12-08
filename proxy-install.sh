@@ -12,7 +12,7 @@ jdk_extract_dir="${root_dir}/jdk-${jdk_version}"
 # 代理服务端程序包下载链接及置放路径
 proxy_service_path="${root_dir}/proxy-server-auto";
 proxy_service_file="${proxy_service_path}.zip";
-proxy_service_url="https://github.com/wq0angle/proxy_netty/releases/download/master-server/proxy-server-auto.zip";
+proxy_service_url="https://github.com/wq0angle01/proxy_netty/releases/download/server/proxy-server-auto.zip";
 
 # 安装脚本目录
 install_script_file="${root_dir}/proxy-install.sh"
