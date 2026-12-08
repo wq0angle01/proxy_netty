@@ -1,6 +1,8 @@
 package com.netty.client.gui.handler;
 
 import com.netty.client.gui.entity.AppConfig;
+import com.netty.client.gui.mux.MuxClient;
+import com.netty.client.gui.mux.MuxLocalHandler;
 import com.netty.common.enums.ProxyReqEnum;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -17,8 +19,11 @@ public class ProxyLoaderHandler extends SimpleChannelInboundHandler<FullHttpRequ
 
     private AppConfig appConfig;
 
-    public ProxyLoaderHandler(AppConfig appConfig) {
+    private final MuxClient muxClient;
+
+    public ProxyLoaderHandler(AppConfig appConfig, MuxClient muxClient) {
         this.appConfig = appConfig;
+        this.muxClient = muxClient;
     }
 
     @Override
@@ -33,8 +38,13 @@ public class ProxyLoaderHandler extends SimpleChannelInboundHandler<FullHttpRequ
                 //http 代理
                 ctx.pipeline().addLast(new FillProxyHandler(appConfig.getRemoteHost(), appConfig.getRemotePort(), appConfig));
             } else if (ProxyReqEnum.parse(appConfig.getProxyType()).equals(ProxyReqEnum.WEBSOCKET)) {
-                //websocket 代理
-                ctx.pipeline().addLast(new FillWebSocketProxyHandler(appConfig));
+                if (Boolean.TRUE.equals(appConfig.getMuxEnabled())) {
+                    //websocket 多路复用代理(一条WS连接承载多条隧道)
+                    ctx.pipeline().addLast(new MuxLocalHandler(muxClient));
+                } else {
+                    //websocket 代理
+                    ctx.pipeline().addLast(new FillWebSocketProxyHandler(appConfig));
+                }
             } else {
                 log.error("请检查配置, 不支持的代理类型: {}", appConfig.getProxyType());
             }

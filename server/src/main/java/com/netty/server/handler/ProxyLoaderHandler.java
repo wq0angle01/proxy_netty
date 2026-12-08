@@ -18,6 +18,12 @@ import java.util.Objects;
 @Slf4j
 public class ProxyLoaderHandler extends SimpleChannelInboundHandler<Object> {
 
+    /** 多路复用WebSocket握手路径 */
+    public static final String MUX_WEBSOCKET_PATH = "/websocket/mux";
+
+    /** 多路复用单帧上限(客户端数据帧为64KB+5字节头, 留足余量) */
+    private static final int MUX_MAX_FRAME_LENGTH = 1024 * 1024;
+
     private final AppConfig appConfig;
 
     public ProxyLoaderHandler(AppConfig appConfig) {
@@ -32,9 +38,15 @@ public class ProxyLoaderHandler extends SimpleChannelInboundHandler<Object> {
             case FullHttpRequest request:
                 // 检查是否是WebSocket握手请求
                 if (isWebSocketUpgradeRequest(request)) {
-                    // 如果是WebSocket请求，则添加WebSocket相关的处理器
-                    ctx.pipeline().addLast(new WebSocketServerProtocolHandler("/websocket")); // websocket握手路径
-                    ctx.pipeline().addLast(new AnalysisWebSocketProxyHandler()); // WebSocket帧处理器
+                    if (request.uri().startsWith(MUX_WEBSOCKET_PATH)) {
+                        // 多路复用模式: 一条WebSocket连接承载多条隧道
+                        ctx.pipeline().addLast(new WebSocketServerProtocolHandler(MUX_WEBSOCKET_PATH, null, false, MUX_MAX_FRAME_LENGTH));
+                        ctx.pipeline().addLast(new MuxWebSocketServerHandler(ctx.channel()));
+                    } else {
+                        // 如果是WebSocket请求，则添加WebSocket相关的处理器
+                        ctx.pipeline().addLast(new WebSocketServerProtocolHandler("/websocket")); // websocket握手路径
+                        ctx.pipeline().addLast(new AnalysisWebSocketProxyHandler()); // WebSocket帧处理器
+                    }
                 } else {
                     // 如果不是WebSocket请求，按照HTTP请求处理
                     ctx.pipeline().addLast(new AnalysisProxyHandler(appConfig));

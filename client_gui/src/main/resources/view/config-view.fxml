@@ -12,7 +12,7 @@
 <VBox spacing="10.0" xmlns="http://javafx.com/javafx"
       xmlns:fx="http://javafx.com/fxml"
       fx:controller="com.netty.client.gui.controller.ConfigController"
-      prefWidth="400.0" prefHeight="450.0"
+      prefWidth="400.0" prefHeight="480.0"
       stylesheets="@../css/config-style.css"
 >
     <padding>
@@ -40,13 +40,20 @@
     <HBox spacing="10.0">  <!-- 使用 HBox 来水平排列按钮 -->
         <Label text="是否启用SSL: "/>
         <Region HBox.hgrow="ALWAYS"/>
-        <ComboBox fx:id="sslRequestEnabledComboBox" prefWidth="120"/>
+        <ToggleButton fx:id="sslEnabledToggle" text="已开启" prefWidth="120"/>
     </HBox>
 
     <HBox spacing="10.0">  <!-- 使用 HBox 来水平排列按钮 -->
         <Label text="代理请求类型: "/>
         <Region HBox.hgrow="ALWAYS"/>
         <ComboBox fx:id="proxyTypeComboBox" prefWidth="120"/>
+    </HBox>
+
+    <HBox spacing="10.0">  <!-- WebSocket多路复用开关 -->
+        <Label text="WebSocket多路复用: "/>
+        <Label text="提示" fx:id="muxInfoLabel" styleClass="tooltip-label" />
+        <Region HBox.hgrow="ALWAYS"/>
+        <ToggleButton fx:id="muxEnabledToggle" text="已关闭" prefWidth="120"/>
     </HBox>
 
     <HBox spacing="10.0">

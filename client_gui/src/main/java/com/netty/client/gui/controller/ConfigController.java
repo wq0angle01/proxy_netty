@@ -11,9 +11,6 @@ import javafx.stage.Stage;
 import javafx.util.Duration;
 import org.jetbrains.annotations.NotNull;
 
-import static java.lang.Boolean.FALSE;
-import static java.lang.Boolean.TRUE;
-
 public class ConfigController {
     @FXML
     public Label infoLabel;
@@ -22,13 +19,17 @@ public class ConfigController {
     @FXML
     private ComboBox<String> proxyTypeComboBox;
     @FXML
-    private ComboBox<String> sslRequestEnabledComboBox;
+    private ToggleButton sslEnabledToggle;
     @FXML
     private TextField remoteHostTextField;
     @FXML
     private TextField proxyServerPort;
     @FXML
     private TextField proxyLocalPort;
+    @FXML
+    private ToggleButton muxEnabledToggle;
+    @FXML
+    public Label muxInfoLabel;
 
     @FXML
     public void initialize() {
@@ -42,12 +43,27 @@ public class ConfigController {
 
         Tooltip.install(infoLabel, tooltip); // 将 Tooltip 安装到问号标签上
 
+        // 多路复用开关提示
+        Tooltip muxTooltip = new Tooltip("开启后多条本地连接复用同一条WebSocket连接，减少握手开销。\r\n" +
+                "仅代理请求类型为 WEBSOCKET 时生效，且需要服务端为支持多路复用的新版本");
+        muxTooltip.setShowDelay(Duration.seconds(0.1));
+        muxTooltip.setHideDelay(Duration.seconds(30));
+        Tooltip.install(muxInfoLabel, muxTooltip);
+
         // ComboBox 的初始化
         proxyTypeComboBox.getItems().addAll(ProxyReqEnum.listAllNames()); // 动态添加选项
-        sslRequestEnabledComboBox.getItems().addAll(TRUE.toString(), FALSE.toString()); // 动态添加选项
-
         proxyTypeComboBox.setValue(proxyTypeComboBox.getItems().getFirst()); // 默认选择第一项
-        sslRequestEnabledComboBox.setValue(sslRequestEnabledComboBox.getItems().getFirst()); // 默认选择第一项
+
+        // SSL 开关默认开启
+        sslEnabledToggle.setSelected(true);
+        // 开关文案随选中状态变化
+        sslEnabledToggle.selectedProperty().addListener((obs, oldValue, newValue) -> updateSslToggleText());
+        muxEnabledToggle.selectedProperty().addListener((obs, oldValue, newValue) -> updateMuxToggleText());
+        // 只有WebSocket代理类型才允许开启多路复用
+        proxyTypeComboBox.valueProperty().addListener((obs, oldValue, newValue) -> updateMuxToggleState());
+        updateSslToggleText();
+        updateMuxToggleText();
+        updateMuxToggleState();
 
         loadCheckFile();
     }
@@ -69,6 +85,23 @@ public class ConfigController {
         stage.close();
     }
 
+    /** SSL 开关显示当前状态 */
+    private void updateSslToggleText() {
+        sslEnabledToggle.setText(Boolean.TRUE.equals(sslEnabledToggle.isSelected()) ? "已开启" : "已关闭");
+    }
+
+    /** 多路复用开关显示当前状态 */
+    private void updateMuxToggleText() {
+        muxEnabledToggle.setText(Boolean.TRUE.equals(muxEnabledToggle.isSelected()) ? "已开启" : "已关闭");
+    }
+
+    /** 非WebSocket代理类型时禁用多路复用开关 */
+    private void updateMuxToggleState() {
+        String proxyType = proxyTypeComboBox.getValue();
+        muxEnabledToggle.setDisable(proxyType == null
+                || !ProxyReqEnum.WEBSOCKET.name().equalsIgnoreCase(proxyType));
+    }
+
     /**
      * 加载配置文件, 返回是否成功，并设置到控件中
      */
@@ -79,23 +112,23 @@ public class ConfigController {
                 MainController.appendToConsole("未能读取配置文件, 需要创建... \n");
                 return;
             }
-            String sslRequestEnabledValue = sslRequestEnabledComboBox.getItems().stream()
-                    .filter(item -> item.equals(appConfig.getSslRequestEnabled().toString())).findFirst().orElse(null);
             String proxyTypeValue = proxyTypeComboBox.getItems().stream()
                     .filter(item -> item.equals(appConfig.getProxyType())).findFirst().orElse(null);
 
-            if (sslRequestEnabledValue == null || proxyTypeValue == null) {
+            if (proxyTypeValue == null) {
                 throw new Exception("配置文件加载失败，请检查配置文件是否正确！");
             }
 
             // 将 appConfig 中的值设置到对应的控件中
             proxyTypeComboBox.setValue(proxyTypeValue);
-            sslRequestEnabledComboBox.setValue(sslRequestEnabledValue);
+            sslEnabledToggle.setSelected(Boolean.TRUE.equals(appConfig.getSslRequestEnabled()));
             remoteHostTextField.setText(appConfig.getRemoteHost());
             proxyServerPort.setText(appConfig.getRemotePort().toString());
             proxyLocalPort.setText(appConfig.getLocalPort().toString());
             // @n 处理换行 转义为 \n
             whiteAddress.setText((appConfig.getWhiteAddress() + "").replaceAll("@n", "\n"));
+            // 读取多路复用开关
+            muxEnabledToggle.setSelected(Boolean.TRUE.equals(appConfig.getMuxEnabled()));
         } catch (Exception e) {
             MainController.appendToConsole(e.getMessage() + "\n");
         }
@@ -117,12 +150,13 @@ public class ConfigController {
     private @NotNull AppConfig buildProxyConfigDTO() {
         AppConfig appConfig = new AppConfig();
         appConfig.setProxyType(proxyTypeComboBox.getValue());
-        appConfig.setSslRequestEnabled(Boolean.parseBoolean(sslRequestEnabledComboBox.getValue()));
+        appConfig.setSslRequestEnabled(Boolean.TRUE.equals(sslEnabledToggle.isSelected()));
         appConfig.setRemoteHost(remoteHostTextField.getText());
         appConfig.setRemotePort(Integer.parseInt(proxyServerPort.getText()));
         appConfig.setLocalPort(Integer.parseInt(proxyLocalPort.getText()));
         // \n 转义替换为 @n 处理换行存储以兼容 properties 文件
         appConfig.setWhiteAddress((whiteAddress.getText() + "").replaceAll("\n","@n"));
+        appConfig.setMuxEnabled(Boolean.TRUE.equals(muxEnabledToggle.isSelected()));
         return appConfig;
     }
 }

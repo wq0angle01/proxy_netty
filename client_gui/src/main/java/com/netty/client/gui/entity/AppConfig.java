@@ -34,4 +34,9 @@ public class AppConfig {
      * 白名单地址
      */
     private String whiteAddress;
+
+    /**
+     * 是否启用WebSocket多路复用(一条WS连接承载多条隧道)，默认关闭
+     */
+    private Boolean muxEnabled = false;
 }
