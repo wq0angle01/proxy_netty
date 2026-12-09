@@ -61,7 +61,11 @@ public class MuxClient {
 
     private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
     private static final int MAX_WS_FRAME_LENGTH = 1024 * 1024;
-    private static final int MAX_LOCAL_PENDING_BYTES = 4 * 1024 * 1024;
+    /**
+     * 每流下行积压上限。
+     * 临时取消(设为Integer.MAX_VALUE)用于验证大小限制是否影响加载速度, 实测后恢复 4MB
+     */
+    private static final int MAX_LOCAL_PENDING_BYTES = Integer.MAX_VALUE;
     private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
     private static final String MUX_WEBSOCKET_PATH = "/websocket/mux";
 
