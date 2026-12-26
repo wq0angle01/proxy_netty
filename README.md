@@ -101,7 +101,7 @@ client(WiFi/VPN) <-- TCP/HTTP --> proxyClient <-- WSS --> CDN <-- WSS --> proxyS
 服务器上执行在线安装脚本，脚本会自动下载部署脚本、服务端程序包和 JDK 22：
 
 ```bash
-curl -s https://raw.githubusercontent.com/wq0angle/proxy_netty/master/proxy-install.sh | bash
+curl -s https://github.com/wq0angle01/proxy_netty/blob/master/proxy-install.sh | bash
 ```
 
 在线脚本执行完会提示：重新加载环境变量后，使用本地脚本继续安装：
