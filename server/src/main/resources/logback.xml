@@ -2,6 +2,9 @@
     <property name="infoLogDir" value="${user.dir}/log/info"/>
     <property name="errorLogDir" value="${user.dir}/log/error"/>
 
+    <!-- OOM错误日志限流: direct内存耗尽时每个连接都会反复打完整堆栈, 不限流会把磁盘写满 -->
+    <turboFilter class="com.netty.server.config.OomLogFilter"/>
+
     <appender name="INFO_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <file>${infoLogDir}/info.log</file>
         <rollingPolicy class="ch.qos.logback.core.rolling.TimeBasedRollingPolicy">
@@ -35,7 +38,8 @@
         <appender-ref ref="CONSOLE"/>
     </root>
 
-    <logger name="com.netty.server" level="debug">
+    <!-- additivity=false: 不向root重复写一遍, 否则每条日志会被同一个appender写两次 -->
+    <logger name="com.netty.server" level="debug" additivity="false">
         <appender-ref ref="INFO_FILE"/>
         <appender-ref ref="ERROR_FILE"/>
         <appender-ref ref="CONSOLE"/>

@@ -78,8 +78,12 @@ public class FramePackRelayHandler extends ChannelDuplexHandler {
             case FullHttpResponse response -> {
 //                log.debug("TCP流转Websocket文本帧,response:{}", response);
                 WebSocketFrame frame = WebSocketUtil.convertToTextWebSocketFrame(response);
-
-                ctx.writeAndFlush(frame, promise);
+                try {
+                    ctx.writeAndFlush(frame, promise);
+                } finally {
+                    // 响应体是HttpObjectAggregator聚合出来的池化direct buffer, 转成文本帧后原响应不再向下传递, 必须释放
+                    ReferenceCountUtil.release(response);
+                }
             }
             case null, default -> super.write(ctx, msg, promise);
         }

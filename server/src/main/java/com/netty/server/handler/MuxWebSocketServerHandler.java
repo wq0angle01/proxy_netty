@@ -44,9 +44,9 @@ public class MuxWebSocketServerHandler extends SimpleChannelInboundHandler<WebSo
     private static final int MAX_HTTP_CONTENT_LENGTH = 16 * 1024 * 1024;
     /**
      * 每流上行积压上限(同时用于建连前的请求体缓存)。
-     * 临时取消(设为Integer.MAX_VALUE)用于验证大小限制是否影响速度, 实测后恢复 4MB
+     * 必须有界: 目标连接写不动时retain的direct buffer会持续堆积, 无上限会耗尽直接内存导致进程OOM
      */
-    private static final int MAX_PENDING_BYTES = Integer.MAX_VALUE;
+    private static final int MAX_PENDING_BYTES = 4 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MILLIS = 10_000;
 
     private final Channel wsChannel;

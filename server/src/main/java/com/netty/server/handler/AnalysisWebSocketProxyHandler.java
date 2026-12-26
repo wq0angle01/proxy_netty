@@ -111,7 +111,8 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
             FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.valueOf(httpRequest.getVersion()),
                     HttpMethod.valueOf(httpRequest.getMethod()), httpRequest.getUri(), Unpooled.wrappedBuffer(httpRequest.getContent()));
             httpRequest.getHeaders().forEach((key, value) -> request.headers().add(key, value));
-            log.info("WebSocket Frame: {}", reqStr);
+            // 只记录请求行与URI, 不打印请求JSON(含base64请求体), 避免请求体进日志把文件撑爆
+            log.debug("WebSocket Frame: {} {} | uri: {}", httpRequest.getMethod(), httpRequest.getVersion(), httpRequest.getUri());
 
             String host;
             int port ;
@@ -135,7 +136,7 @@ public class AnalysisWebSocketProxyHandler extends SimpleChannelInboundHandler<W
             handleHttpRequest(ctx, host, port, request);
 
         } else if (frame instanceof BinaryWebSocketFrame) {
-            log.debug("WebSocket Frame: {}", frame.content().toString(CharsetUtil.UTF_8));
+            // 隧道二进制数据帧: 不把帧内容转成字符串写日志, 大流量时会把日志打爆且转换本身耗CPU
         } else if (frame instanceof CloseWebSocketFrame) {
             ctx.close();
         } else if (frame instanceof PingWebSocketFrame) {

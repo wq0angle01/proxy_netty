@@ -139,6 +139,7 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
                             ReferenceCountUtil.release(requestNew);
                         }
                     } else {
+                        ReferenceCountUtil.release(requestNew);
                         log.error("WebSocket握手失败,{}:{}", remoteHost, remotePort);
                         MainController.appendToConsole("WebSocket握手失败 \n");
                         ctx.writeAndFlush(new DefaultFullHttpResponse(
@@ -148,6 +149,7 @@ public class FillWebSocketProxyHandler extends SimpleChannelInboundHandler<FullH
                     }
                 });
             } else {
+                ReferenceCountUtil.release(requestNew);
                 log.error("WebSocket连接至代理服务器失败,{}:{}", remoteHost, remotePort);
                 MainController.appendToConsole("WebSocket连接至代理服务器失败," + remoteHost + ":" + remotePort + "\n");
                 ctx.writeAndFlush(new DefaultFullHttpResponse(

@@ -32,7 +32,7 @@ public class AnalysisProxyHandler extends SimpleChannelInboundHandler<FullHttpRe
 
     @Override
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) throws URISyntaxException {
-        log.info("Request Method: {}, URI: {}, Headers: {}", request.method(), request.uri(), request.headers());
+        log.debug("Request Method: {}, URI: {}", request.method(), request.uri());
         TargetConnectDTO targetConnect = new TargetConnectDTO();
         String[] urlArr = request.uri().split(":");
         targetConnect.setProxyType(1);

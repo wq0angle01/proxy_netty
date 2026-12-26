@@ -68,6 +68,9 @@ public class WebSocketRelayHandler extends ChannelDuplexHandler {
             } catch (WebSocketHandshakeException e) {
                 log.info("websocket连接失败!");
                 handshakeFuture.setFailure(e);
+            } finally {
+                // 握手响应不再向下传递, 必须释放, 否则每次WS握手都会泄漏一个聚合响应
+                ReferenceCountUtil.release(msg);
             }
             return;
         }
